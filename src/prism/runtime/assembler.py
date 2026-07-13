@@ -2,6 +2,7 @@
 
 职责：
 - 从各模块收集数据（workspace、plan、memory、session）
+- 动态注入平台环境信息（OS、Shell）
 - 拼装成 PromptSections 供 adapter 调用
 - 处理 feature flags（memory_enabled、relevant_memory_enabled 等）
 
@@ -13,6 +14,7 @@
 
 from __future__ import annotations
 
+import platform
 from typing import TYPE_CHECKING
 
 from prism.agents.planner import STEP_DONE_RULE
@@ -25,6 +27,33 @@ if TYPE_CHECKING:
     from prism.memory.long_memory import LongTermMemory
     from prism.memory.short_memory import SessionMemory
     from prism.tools.registry import ToolRegistry
+
+
+def _build_platform_prompt() -> str:
+    """生成平台环境信息提示，帮助 LLM 选择合适的命令格式。"""
+    sysname = platform.system()
+    if sysname == "Windows":
+        return (
+            "## 运行环境\n"
+            f"- 操作系统：Windows\n"
+            f"- Shell：PowerShell\n"
+            f"- 命令约定：用 PowerShell 语法（Get-ChildItem 而非 ls，"
+            f"Remove-Item 而非 rm），路径用反斜杠\n"
+        )
+    elif sysname == "Darwin":
+        return (
+            "## 运行环境\n"
+            f"- 操作系统：macOS\n"
+            f"- Shell：bash/zsh\n"
+            f"- 命令约定：Unix 风格（ls, rm, cat），路径用正斜杠\n"
+        )
+    else:
+        return (
+            "## 运行环境\n"
+            f"- 操作系统：Linux\n"
+            f"- Shell：bash\n"
+            f"- 命令约定：Unix 风格（ls, rm, cat），路径用正斜杠\n"
+        )
 
 
 class Assembler:
@@ -94,8 +123,8 @@ class Assembler:
         # 4. 工具定义
         tools = self._tool_registry.all()
 
-        # 5. 拼装 system prompt（拼入 STEP_DONE_RULE）
-        system_prompt = self._settings.system_prompt
+        # 5. 拼装 system prompt（拼入平台信息 + STEP_DONE_RULE）
+        system_prompt = self._settings.system_prompt + "\n\n" + _build_platform_prompt()
         if current_plan is not None:
             system_prompt = f"{system_prompt}\n\n{STEP_DONE_RULE}"
 

@@ -101,6 +101,10 @@ class RuntimeLoop:
             assistant_msg = self._build_assistant_message(response)
             self._session_memory.append(assistant_msg)
 
+            # 2.4.1 每轮保留最后的文本，防止 max_steps 耗尽时全部丢失
+            if response.text:
+                final_response = response.text
+
             # 2.4 解析 plan 状态（如果有）
             self._update_plan_state(response.text)
 
@@ -116,6 +120,7 @@ class RuntimeLoop:
                 continue
             elif self._should_continue(response):
                 # plan 未完成，继续循环让 LLM 有机会解释
+                final_response = response.text or final_response
                 continue
             else:
                 # 无工具调用且 plan 完成（或无 plan）→ 终止

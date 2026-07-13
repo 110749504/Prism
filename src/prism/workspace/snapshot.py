@@ -94,6 +94,8 @@ class WorkspaceSnapshotter:
                 f"Run `git init` in this directory (or a parent) first."
             )
         self._truncator = TruncationStrategy()
+        # 计算 git toplevel（用于路径过滤：只显示 cwd 下的文件，而非整个仓库）
+        self._repo_root = self._get_repo_root()
 
     @staticmethod
     def _run(cmd, **kw) -> subprocess.CompletedProcess:
@@ -107,9 +109,23 @@ class WorkspaceSnapshotter:
             **kw,
         )
 
+    def _get_repo_root(self) -> str:
+        """获取 git 仓库根目录。"""
+        try:
+            result = self._run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=self._root,
+                timeout=5,
+            )
+            if result.returncode == 0:
+                return result.stdout.strip().replace("\\", "/")
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            pass
+        return self._root
+
     @property
     def root(self) -> str:
-        """返回工作区根目录（git toplevel）。"""
+        """返回工作区根目录（cwd）。"""
         return self._root
 
     # ------------------------------------------------------------------
@@ -164,8 +180,19 @@ class WorkspaceSnapshotter:
             return False
 
     def _build_tree(self) -> str:
-        """构建文件树字符串（伪树形）：已跟踪 + 未跟踪。"""
+        """构建文件树字符串（伪树形）：已跟踪 + 未跟踪。
+
+        如果 cwd 是 git 仓库的子目录，只显示该子目录内的文件，
+        文件路径相对于 cwd（而非仓库根）。
+        """
         lines: list[str] = [f"{self._root}/"]
+
+        # 计算需剥离的前缀（cwd 是子目录时）
+        repo_root_norm = self._repo_root.replace("\\", "/")
+        cwd_norm = self._root.replace("\\", "/")
+        strip_prefix = ""
+        if cwd_norm != repo_root_norm and cwd_norm.startswith(repo_root_norm + "/"):
+            strip_prefix = cwd_norm[len(repo_root_norm) + 1:] + "/"
 
         tracked = self._get_tracked_files()
         untracked = self._get_untracked_files()
@@ -178,7 +205,10 @@ class WorkspaceSnapshotter:
             if shown >= self.MAX_TREE_ENTRIES:
                 lines.append(f"... (truncated, total {len(tracked)} tracked files)")
                 break
+            # 剥离仓库根前缀，以 cwd 为基准显示
             f_norm = f.replace("\\", "/")
+            if strip_prefix and f_norm.startswith(strip_prefix):
+                f_norm = f_norm[len(strip_prefix):]
             parts = f_norm.split("/")
             depth = len(parts) - 1
             if depth > self.MAX_TREE_DEPTH:
@@ -216,13 +246,31 @@ class WorkspaceSnapshotter:
         return "\n".join(lines) if len(lines) > 1 else f"{self._root}/\n(empty)"
 
     def _get_tracked_files(self) -> list[str]:
-        """获取已跟踪文件列表（git ls-files）。"""
+        """获取已跟踪文件列表（仅 cwd 下的文件，而非整个仓库）。
+
+        如果 cwd 是 git 仓库的子目录，只返回该子目录内的文件。
+        """
         try:
-            result = self._run(
-                ["git", "ls-files"],
-                cwd=self._root,
-                timeout=10,
-            )
+            # 计算 cwd 相对于 git 仓库根的路径
+            repo_root = self._repo_root.replace("\\", "/")
+            cwd_norm = self._root.replace("\\", "/")
+            rel_root = ""
+            if cwd_norm != repo_root and cwd_norm.startswith(repo_root + "/"):
+                rel_root = cwd_norm[len(repo_root) + 1:]
+            
+            if rel_root:
+                # 只列出子目录内的文件
+                result = self._run(
+                    ["git", "ls-files", "--full-name", rel_root],
+                    cwd=repo_root,
+                    timeout=10,
+                )
+            else:
+                result = self._run(
+                    ["git", "ls-files"],
+                    cwd=self._root,
+                    timeout=10,
+                )
             if result.returncode == 0:
                 return sorted(result.stdout.splitlines())
         except (subprocess.TimeoutExpired, OSError):

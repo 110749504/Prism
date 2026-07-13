@@ -1,11 +1,36 @@
 """配置设置。
 
 使用 Pydantic Settings 管理配置。
-替代原 Prism/config.py 中的配置逻辑。
+
+.env 加载策略（优先级从高到低）：
+1. 环境变量（PRISM_ 前缀）
+2. Prism 安装目录下的 .env（与 settings.py 同项目根）
+3. 当前工作目录下的 .env
 """
+
+from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
+
+# 计算 Prism 项目根目录（从 src/prism/config/settings.py → 上溯 4 级到项目根）
+_PRISM_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+
+def _find_env_files() -> list[str]:
+    """按优先级返回 .env 文件路径列表。"""
+    candidates = []
+    # 1. Prism 安装目录下的 .env
+    p = _PRISM_ROOT / ".env"
+    if p.exists():
+        candidates.append(str(p))
+    # 2. 当前工作目录下的 .env（可能存在，但不会覆盖已有配置）
+    cwd = Path.cwd() / ".env"
+    if cwd.exists() and cwd != p:
+        candidates.append(str(cwd))
+    return candidates
+
+_ENV_FILES = _find_env_files()
 
 
 class PrismSettings(BaseSettings):
@@ -28,7 +53,7 @@ class PrismSettings(BaseSettings):
     embedding_api_key: str | None = Field(default=None, description="Embedding API 密钥")
 
     # 任务配置
-    max_steps: int = Field(default=6, ge=1, description="最大工具调用轮次")
+    max_steps: int = Field(default=12, ge=1, description="最大工具调用轮次")
     max_new_tokens: int = Field(default=2048, ge=1, description="最大输出 token 数")
     approval_policy: str = Field(
         default="ask", pattern=r"^(ask|auto|never)$", description="审批策略"
@@ -93,7 +118,9 @@ class PrismSettings(BaseSettings):
     context_window: int = Field(default=4096, ge=512, description="上下文窗口大小（字符数）")
     max_messages: int = Field(default=20, ge=5, description="短期记忆消息数上限，超出后触发压缩")
 
-    class Config:
-        env_prefix = "PRISM_"
-        env_file = ".env"
-        env_file_encoding = "utf-8"
+    model_config = {
+        "env_prefix": "PRISM_",
+        "env_file": _ENV_FILES,
+        "env_file_encoding": "utf-8",
+        "extra": "ignore",  # 忽略 .env 中不认识的字段（如旧版 DEEPSEEK_API_KEY）
+    }
